@@ -401,16 +401,36 @@ yapılır).
 harfle başladığı için paket dışından değiştirilemez; düğüm programı her zaman gerçek
 `fsync` kullanır.
 
-| Durum | Kayıt/sn (3 tekrar ortalaması) | Bir Kaydet |
-|---|---|---|
-| fsync ile | *(ölçülecek)* | *(ölçülecek)* |
-| fsync olmadan | *(ölçülecek)* | *(ölçülecek)* |
+Makine: Intel Core Ultra 7 155H, 30 GB bellek, NVMe SSD (Micron MTFDKBA1T0QFM, 1 TB),
+ext4 (LVM üzerinde), Ubuntu 26.04 LTS (çekirdek 7.0.0-42), Docker'sız Linux, Go 1.26.8.
 
-Makine: *(m2-olcum.sh çıktısından)*
+| Durum | 1. tekrar | 2. tekrar | 3. tekrar | **Ortalama** | Bir Kaydet (ortalama) |
+|---|---|---|---|---|---|
+| fsync ile | 286,1 | 268,9 | 250,6 | **269 kayıt/sn** | 3,735 ms |
+| fsync olmadan | 260.291 | 360.398 | 349.846 | **323.512 kayıt/sn** | 0,003 ms |
 
-**Yorum:** `fsync` olmadan `write` veriyi yalnızca page cache'e (RAM) bırakıp hemen
-dönmektedir; bu yüzden çok hızlıdır. `fsync` ise her kayıtta verinin diske inmesini
-beklemektedir. Ancak `fsync`'siz sürüm kabul edilemez: `Kaydet` `nil` döndürdüğünde
-koordinatör istemciye OK demektedir. Elektrik kesilirse ya da makine çökerse page
-cache'teki veri kaybolur ve OK verilmiş kayıtlar yok olur. "OK bir sözdür" kuralı bu
-yüzden her kayıtta `fsync` gerektirmektedir.
+`fsync`, Kaydet hızını yaklaşık **1200 kat** düşürmektedir.
+
+**Yorum:**
+
+- **fsync olmadan** bir Kaydet yaklaşık 3 mikrosaniye sürmektedir. Bu sürede iki `write`
+  çağrısı yapılır ve yaklaşık 1,6 KB veri yalnızca çekirdeğin page cache'ine (RAM)
+  kopyalanır. Diske hiçbir şey gitmez. Üç tekrar arasındaki fark (260 bin ile 360 bin)
+  bu kadar kısa işlemlerde işlemci frekansı ve önbellek etkilerinden kaynaklanmaktadır.
+- **fsync ile** bir Kaydet yaklaşık 3,7 ms sürmektedir. Her Kaydet'te **iki** `fsync`
+  vardır (önce metin.dat, sonra vektor.dat), yani bir `fsync` yaklaşık 1,9 ms'dir. `fsync`
+  dönmeden önce çekirdek veriyi SSD'ye yazar. Dosya sona ekleme ile büyüdüğü için
+  dosyanın boyu da (inode) değişir, bu yüzden ext4 günlüğü (journal) de diske yazılır.
+  Son olarak SSD'ye önbelleğini boşaltma (flush) komutu gönderilir. Dizüstü
+  bilgisayar SSD'lerinde genellikle elektrik kesintisine karşı koruma bulunmadığı için SSD,
+  veriyi gerçekten kalıcı belleğe yazana kadar bekler. Süreyi büyük ölçüde bu bekleme
+  belirlemektedir.
+- **fsync'siz sürüm neden kabul edilemez:** `Kaydet` `nil` döndürdüğünde koordinatör
+  istemciye OK demektedir. fsync olmadan veri yalnızca RAM'dedir. Elektrik kesilirse ya da
+  makine çökerse page cache'teki veri kaybolur ve OK verilmiş kayıtlar yok olur. "OK bir
+  sözdür" kuralı bu yüzden her kayıtta `fsync` gerektirmektedir. (Yalnızca sürecin
+  `kill -9` ile ölmesi veriyi kaybettirmez, çünkü page cache çekirdeğe aittir. Ödevdeki
+  söz ise makinenin çökmesini de kapsamaktadır.)
+- Hız, doğruluktan ödün vermeden artırılmak istenirse birden çok Kaydet tek `fsync`
+  ile onaylanabilir (grup commit, bonus). Bu ödevde her Kaydet ayrı ayrı `fsync`
+  edilmektedir.
