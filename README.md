@@ -47,7 +47,7 @@ git tag v1.0 && git push origin v1.0      # teslim
 | Dil modeli ile cevap üretme | `koordinator/uretici.go` | hazır |
 | Tek komutla çalıştırma | `docker-compose.yml`, `Dockerfile`, `.env` | hazır |
 | Ölçüm ve test araçları (`yuk`, `onbellek`, `strace-dugum.sh`) | `cmd/yuk`, `cmd/onbellek`, `scripts/strace-dugum.sh` | hazır |
-| **Görev A:** sistem çağrılarıyla diske yazma | `dugum/disk.go` | **★ sizin** |
+| **Görev A:** sistem çağrılarıyla diske yazma | `dugum/disk.go` (yazma, kurtarma), `dugum/disk_ara.go` (arama) | **yapıldı** ([9. bölüm](#9-görev-a-diskdepo)) |
 | **Görev B:** shard koordinasyonu, katalog | `koordinator/yerlesim.go` | **★ sizin** |
 | Çökme testi scripti | `scripts/cokme-testi.sh` | **★ sizin** |
 | Geçici yerine-koyucular | `dugum/bellek.go`, `koordinator/basit_yerlesim.go` | hazır, sonra kullanılmayacak |
@@ -287,3 +287,130 @@ protoc --go_out=. --go_opt=module=vektordeposu --go-grpc_out=. --go-grpc_opt=mod
 ```
 
 Değişikliğin gerekçesi README'nize yazılmalıdır.
+
+## 9. Görev A: DiskDepo
+
+Görev A iki dosyaya bölünmüştür:
+
+| Dosya | Üye | İçerik |
+|---|---|---|
+| `dugum/disk.go` | 1 | Dosya biçimleri, `Kaydet` (yazma sırası, `fsync`, idempotentlik), açılışta kurtarma (CRC, `ftruncate`), `Getir`, `Sayi`, `Kapat` |
+| `dugum/disk_ara.go` | 2 | `mmap` ile eşleme, eşlemenin büyütülmesi, `Ara`, arama kilitleri |
+
+`dugum/disk_gecici.go`, Üye 2'nin `disk_ara.go` dosyası gelene kadar paketin derlenmesi
+için konmuş geçici bir dosyadır (`Ara` henüz `ErrYapilmadi` döndürmektedir). `disk_ara.go`
+eklendiğinde silinecektir.
+
+İki dosya arasındaki sözleşme: `AcDiskDepo` kurtarmadan sonra `ilkEsleme()`'yi,
+`Kaydet` iki `fsync`'ten sonra `vektorEklendi(id, metinOfset)`'i, `Kapat` da
+`eslemeyiKaldir()`'ı çağırmaktadır.
+
+### 9.1 Dosya biçimleri
+
+```
+metin.dat   [id: uint64][uzunluk: uint32][crc32: uint32][metin]   (16 bayt başlık + metin)
+vektor.dat  [id: uint64][384 × float32]                          (sabit 1544 bayt)
+```
+
+Bütün sayılar little-endian'dır. `uzunluk`, metnin karakter değil **bayt** sayısıdır
+(Türkçe harfler UTF-8'de 2 bayttır). Dosyalar `O_RDWR|O_CREATE|O_APPEND` ile
+açılmaktadır; `O_APPEND` sayesinde her `write` dosyanın sonuna gitmekte, eski
+kayıtların üzerine hiçbir zaman yazılmamaktadır. Açılışta klasör de `fsync`
+edilmektedir; böylece yeni oluşturulan dosyaların adları da kalıcı olmaktadır.
+
+### 9.2 Kaydet: yazma sırası
+
+1. Vektör 1536 bayt değilse hata dönülmektedir.
+2. `yazMu` kilitlenmektedir: aynı anda yalnızca bir `Kaydet` diske yazar.
+3. Aynı id daha önce kaydedildiyse hiçbir şey yazılmadan `nil` dönülmektedir (idempotent).
+4. `metin.dat` kaydı tek bir `write` ile eklenmekte, ardından `fsync` çağrılmaktadır.
+5. `vektor.dat` kaydı tek bir `write` ile eklenmekte, ardından `fsync` çağrılmaktadır.
+6. Kayıt `vektorEklendi` ile `Getir` ve `Ara` için görünür yapılmakta, ancak bundan
+   sonra `nil` dönülmektedir.
+
+Bir `write` ya da `fsync` hata verirse yarım kalan kısım `ftruncate` ile eski boya
+kesilmektedir. Vektör yazılamazsa az önce yazılan metin de geri alınmaktadır; böylece
+iki dosya her zaman kayıt kayıt eşleşmektedir.
+
+`strace -f -e trace=write,fsync` ile bir `Kaydet` (örnekte fd 5 = metin.dat, fd 8 = vektor.dat):
+
+```
+write(5, "*#\0\0\0\0\0\0\24\0\0\0\366g \231strace denemesi "..., 36) = 36
+fsync(5)                          = 0
+write(8, "*#\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\360[q>..."..., 1544) = 1544
+fsync(8)                          = 0
+```
+
+### 9.3 Açılış ve çökme sonrası kurtarma
+
+`Kaydet` çağrıları `yazMu` ile tek tek yapıldığı için iki dosyadaki kayıtlar aynı
+sıradadır: metin.dat'taki i. kayıt ile vektor.dat'taki i. kayıt aynı id'ye aittir.
+Kurtarma bu kurala dayanmaktadır:
+
+1. `metin.dat` baştan okunmakta; her kaydın başlığı ve CRC32'si doğrulanmaktadır. İlk
+   yarım (başlığı ya da metni eksik) veya CRC'si tutmayan kayıtta durulmaktadır.
+2. `vektor.dat` boyutu 1544'e bölünerek tam kayıt sayısı bulunmaktadır; artan baytlar
+   yarım kayıttır.
+3. İki dosya kayıt kayıt eşleştirilmektedir (i. metin id'si = i. vektör id'si). Eşleşen
+   baştaki kısım geçerlidir; iki dosya da bu noktadan itibaren `ftruncate` ile kesilmekte
+   ve `fsync` edilmektedir.
+4. Geçerli kayıtlarla `id → ofset` haritası kurulmakta, ardından `ilkEsleme()`
+   (Üye 2) `vektor.dat`'ı `mmap` ile eşlemektedir.
+
+**İki dosyanın kayıt sayısı farklıysa:** En sık durum, metin yazılmış ama vektör
+yazılamadan süreç öldürülmüş olmasıdır. Bu kayıt için `Kaydet` hiç `nil` döndürmemiştir,
+yani koordinatöre OK gitmemiştir. Bu yüzden fazla metin kaydı silinmektedir; kimseye söz
+verilmemiş bir kaydı silmek "OK bir sözdür" kuralını bozmamaktadır. Koordinatör tekrar
+denerse kayıt baştan yazılmaktadır. Ters durumda (metin kaydı bozuk, vektörü sağlam)
+vektör de silinmektedir, çünkü metni olmayan bir kayıt ne GET ne ASK ile döndürülebilir.
+
+Onaylanmış bir kayıt kurtarmada asla silinmemektedir: onaydan önce iki dosya da `fsync`
+edildiği için bu kaydın iki parçası da diskte tam ve CRC'si doğrudur.
+
+### 9.4 Testler
+
+```
+go test -race -v ./dugum/
+```
+
+Kayıtlar testlerde `Getir` ile doğrulanmaktadır; `Ara` ve `mmap` testleri Üye 2'nin
+`disk_test.go` dosyasıyla gelecektir.
+
+| Test | Dosya | Ne gösterir |
+|---|---|---|
+| TestTemel | disk_yazma_test.go | Kaydet, Getir, Sayi; olmayan id bulunmaz; yanlış boyutlu vektör reddedilir |
+| TestIdempotent | disk_yazma_test.go | Aynı id ikinci kez gelince dosyalar büyümez |
+| TestYenidenAcilis | disk_yazma_test.go | Kapat + aç sonrası kayıtlar okunur, yazmaya devam edilir |
+| TestYarimKayitlarKesilir | disk_yazma_test.go | Sondaki yarım metin ve yarım vektör kesilir |
+| TestBozukCRC | disk_yazma_test.go | CRC'si tutmayan kayıt ve vektörü kesilir |
+| TestVektoruOlmayanMetin | disk_yazma_test.go | Vektörü yazılamamış metin kaydı atılır, sonra tekrar yazılabilir |
+| TestKill9 | disk_yazma_test.go | Alt süreç yazarken 3 kez `kill -9`; OK almış bütün id'ler okunur |
+
+**T3 (düğüm tarafı):** `bash scripts/yerel-kume.sh 3 disk` ile kurulan kümeye 3001 ADD
+gönderilirken dugum-2 `kill -9` ile öldürüldü ve yeniden başlatıldı. OK alan 2139 kaydın
+hepsi GET ile okundu.
+
+### 9.5 M2: saniyedeki Kaydet sayısı (fsync ile ve fsync olmadan)
+
+Komut: `bash scripts/m2-olcum.sh` (makine bilgisini basar, her durumda 2000 `Kaydet`'i
+3 kez ölçer ve ortalamasını alır; ölçüm `dugum/disk_m2_test.go` içindeki `BenchmarkKaydet` ile
+yapılır).
+
+"fsync olmadan" ölçümü yalnızca test sırasında yapılmaktadır: test, `disk.go`'daki
+`fsyncCagir` değişkenini geçici olarak boş bir fonksiyonla değiştirir. Bu değişken küçük
+harfle başladığı için paket dışından değiştirilemez; düğüm programı her zaman gerçek
+`fsync` kullanır.
+
+| Durum | Kayıt/sn (3 tekrar ortalaması) | Bir Kaydet |
+|---|---|---|
+| fsync ile | *(ölçülecek)* | *(ölçülecek)* |
+| fsync olmadan | *(ölçülecek)* | *(ölçülecek)* |
+
+Makine: *(m2-olcum.sh çıktısından)*
+
+**Yorum:** `fsync` olmadan `write` veriyi yalnızca page cache'e (RAM) bırakıp hemen
+dönmektedir; bu yüzden çok hızlıdır. `fsync` ise her kayıtta verinin diske inmesini
+beklemektedir. Ancak `fsync`'siz sürüm kabul edilemez: `Kaydet` `nil` döndürdüğünde
+koordinatör istemciye OK demektedir. Elektrik kesilirse ya da makine çökerse page
+cache'teki veri kaybolur ve OK verilmiş kayıtlar yok olur. "OK bir sözdür" kuralı bu
+yüzden her kayıtta `fsync` gerektirmektedir.
