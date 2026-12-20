@@ -7,7 +7,6 @@ package dugum
 //	disk.go      (bu dosya, Üye 1) Dosya biçimleri, Kaydet (yazma sırası, fsync,
 //	             idempotentlik), açılışta kurtarma (CRC, ftruncate), Getir, Sayi, Kapat.
 //	disk_ara.go  (Üye 2) mmap ile eşleme, eşlemenin büyütülmesi, Ara.
-//	             O dosya gelene kadar disk_gecici.go yerini tutar.
 //
 // İki dosya arasındaki sözleşme:
 //

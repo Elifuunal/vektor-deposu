@@ -297,9 +297,6 @@ Görev A iki dosyaya bölünmüştür:
 | `dugum/disk.go` | 1 | Dosya biçimleri, `Kaydet` (yazma sırası, `fsync`, idempotentlik), açılışta kurtarma (CRC, `ftruncate`), `Getir`, `Sayi`, `Kapat` |
 | `dugum/disk_ara.go` | 2 | `mmap` ile eşleme, eşlemenin büyütülmesi, `Ara`, arama kilitleri |
 
-`dugum/disk_gecici.go`, Üye 2'nin `disk_ara.go` dosyası gelene kadar paketin derlenmesi
-için konmuş geçici bir dosyadır (`Ara` henüz `ErrYapilmadi` döndürmektedir). `disk_ara.go`
-eklendiğinde silinecektir.
 
 İki dosya arasındaki sözleşme: `AcDiskDepo` kurtarmadan sonra `ilkEsleme()`'yi,
 `Kaydet` iki `fsync`'ten sonra `vektorEklendi(id, metinOfset)`'i, `Kapat` da
@@ -373,8 +370,7 @@ edildiği için bu kaydın iki parçası da diskte tam ve CRC'si doğrudur.
 go test -race -v ./dugum/
 ```
 
-Kayıtlar testlerde `Getir` ile doğrulanmaktadır; `Ara` ve `mmap` testleri Üye 2'nin
-`disk_test.go` dosyasıyla gelecektir.
+Üye 1'in testleri kayıtları `Getir` ile doğrulamaktadır; `Ara` ve `mmap` testleri Üye 2'ye aittir.
 
 | Test | Dosya | Ne gösterir |
 |---|---|---|
