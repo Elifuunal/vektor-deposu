@@ -9,7 +9,7 @@ import (
 
 // kopyalariYaz, yalnızca Kaydet çağrısı başarılı olan düğümlerin ID'lerini döndürür.
 func (y *ShardYerlesim) kopyalariYaz(ctx context.Context, shard uint32, id uint64, metin string, v []byte) ([]uint32, error) {
-	adaylar := shardAdaylari(shard, y.kume.CanliUyeler())
+	adaylar := y.yerlesimAdaylari(shard)
 	if len(adaylar) < y.kopya {
 		return nil, ErrYetersizKopya
 	}

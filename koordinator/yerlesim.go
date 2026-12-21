@@ -78,7 +78,7 @@ type ShardYerlesim struct {
 	katalog  map[uint64]katalogKaydi
 	mu       sync.RWMutex
 	bekleyen map[uint64]struct{}
-	// TODO: katalog, shard haritası, kilitler...
+	harita   shardHaritasi
 }
 
 // YeniShardYerlesim, katalogu diskten yükleyip yerleşimi hazırlamaktadır.
@@ -104,6 +104,7 @@ func YeniShardYerlesim(kume *Kume, kopya int, veri string) (*ShardYerlesim, erro
 		kopya:   kopya,
 		veri:    veri,
 		katalog: katalog,
+		harita:  shardHaritasiniKur(katalog),
 	}, nil
 }
 
@@ -150,6 +151,7 @@ func (y *ShardYerlesim) Ekle(ctx context.Context, id uint64, metin string, v []b
 		return err
 	}
 	y.katalog[id] = kayit
+	y.harita.kayitEkle(kayit)
 	return nil
 }
 

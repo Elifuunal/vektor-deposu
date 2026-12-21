@@ -619,3 +619,143 @@ Kesin hata nedenleri için ayrıntılı strace kaydı gereklidir.
 Süre yüzdeleri strace tarafından izlenen sistem çağrılarına
 aittir ve uygulamanın toplam çalışma süresiyle aynı anlamı
 taşımamaktadır.
+
+## 11. Görev B — Shard yerleşimi ve dağıtık sorgulama
+
+### 11.1 Shard haritası ve yerleşim stratejisi
+
+Sistemde 256 mantıksal shard kullanılmaktadır.
+Her kaydın shard numarası aşağıdaki formülle hesaplanmaktadır.
+
+    shard = id % 256
+
+Örnek olarak 1, 257 ve 513 numaralı kayıtlar aynı
+shard içerisinde bulunmaktadır.
+
+256 shard seçilmesinin amacı kayıtları küçük gruplara
+ayırarak düğümler arasında dengeli dağıtım sağlamaktır.
+
+Düğümler kimlik numaralarına göre sıralanmaktadır.
+Başlangıç konumu aşağıdaki formülle belirlenmektedir.
+
+    baslangic = shard % dugum_sayisi
+
+Aday düğümler başlangıç konumundan itibaren dairesel
+olarak sıralanmaktadır. Ölü düğümler atlanmaktadır.
+
+### 11.2 Kalıcı shard haritası
+
+Shard haritası aşağıdaki veri yapısıyla tutulmaktadır.
+
+    map[uint32]map[uint32]uint64
+
+Dış anahtar shard numarasını, iç anahtar düğüm
+kimliğini, değer ise ilgili düğümde bulunan shard
+kayıtlarının sayısını göstermektedir.
+
+Koordinatör yeniden başlatıldığında katalog.log
+dosyasındaki kayıtlar okunarak harita oluşturulmaktadır.
+
+Başarılı her ADD işleminden sonra harita güncellenmektedir.
+
+Mevcut shard kayıtlarının daha fazla bulunduğu canlı
+düğümlere öncelik verilmektedir. Eşitlik durumunda
+başlangıçtaki dairesel sıralama korunmaktadır.
+
+Yeni düğümler boş shard atamalarında ve yedek düğüm
+seçiminde kullanılabilmektedir. Mevcut kayıtlar otomatik
+olarak yeni düğümlere taşınmamaktadır.
+
+### 11.3 Paralel kayıt işlemi (ADD)
+
+- Katalog ve devam eden ADD işlemleri kontrol edilir.
+- Aynı ID için eşzamanlı kayıt işlemleri engellenir.
+- Shard haritasından uygun canlı düğümler seçilir.
+- R farklı düğüme goroutine kullanılarak paralel
+  Kaydet istekleri gönderilir.
+- Her Kaydet çağrısına 3 saniye zaman aşımı uygulanır.
+- Başarısız düğümlerin yerine sıradaki adaylar denenir.
+- R başarılı onay alınamazsa ErrYetersizKopya döndürülür.
+- Başarılı kayıtlar kalıcı kataloğa eklenir.
+
+### 11.4 Kopya değiştirme (GET)
+
+İstenen ID öncelikle katalogda aranır.
+
+Kayıt bulunamazsa ErrBulunamadi döndürülür.
+Kopyaların bulunduğu canlı düğümler öncelikli olarak
+denenir. Her Getir çağrısına 1 saniye zaman aşımı uygulanır.
+
+Bir düğüm cevap vermezse sonraki kopyaya geçilir.
+Hiçbir kopyadan cevap alınamazsa ErrErisilemez döndürülür.
+
+### 11.5 Scatter-Gather sorgulama (ASK)
+
+Soru vektörü bütün canlı düğümlere paralel olarak
+gönderilmektedir. Her düğüm için 2 saniyelik zaman
+aşımı uygulanmaktadır.
+
+Gelen sonuçlar aşağıdaki işlemlerden geçirilmektedir.
+
+1. Katalogda bulunmayan kayıtlar ayıklanır.
+2. Gerektiğinde düğümden daha geniş sonuç listesi istenir.
+3. Aynı ID'ye sahip sonuçlar tekilleştirilir.
+4. En yüksek benzerlik skoru korunur.
+5. Sonuçlar azalan skor sırasına göre sıralanır.
+6. Eşit skorlarda küçük ID önceliklidir.
+7. En yüksek skorlu k sonuç istemciye gönderilir.
+
+### 11.6 Güncellenmiş algoritmanın T1 sonuçları
+
+| Ölçüt | Sonuç |
+|---|---:|
+| Düğüm sayısı | 5 |
+| Kopya sayısı | 2 |
+| Başarılı ADD | 10.000 |
+| Toplam süre | 22,12 sn |
+| Yazma hızı | 452 ADD/sn |
+| Ortalama gecikme | 17,69 ms |
+| P50 | 17,32 ms |
+| P95 | 24,15 ms |
+| P99 | 27,65 ms |
+
+| Düğüm | Kayıt sayısı | Sapma |
+|---|---:|---:|
+| 1 | 4023 | +%0,575 |
+| 2 | 4023 | +%0,575 |
+| 3 | 3985 | -%0,375 |
+| 4 | 3985 | -%0,375 |
+| 5 | 3984 | -%0,400 |
+
+Ortalama = 10.000 × 2 / 5 = 4.000
+
+Kabul edilen alt sınır = 3.200
+
+Kabul edilen üst sınır = 4.800
+
+Maksimum mutlak sapma %0,575 olarak hesaplanmıştır.
+Ödevde belirtilen ±%20 yük dengesi koşulu sağlanmıştır.
+
+### 11.7 Birim testleri
+
+| Test | Sonuç |
+|---|---|
+| TestShardHesaplama | GEÇTİ |
+| TestOluDugumAtlama | GEÇTİ |
+| TestShardHaritasiKurtarma | GEÇTİ |
+| TestMevcutKopyaOnceligi | GEÇTİ |
+| TestShardYukDengesi | GEÇTİ |
+
+Testler Go race detector etkinleştirilerek çalıştırılmıştır.
+
+    go test -count=1 -race -v ./koordinator
+
+### 11.8 Güncellenmiş algoritmanın çökme testleri
+
+    T2 yükleme: 10000/10000 ADD onaylandı.
+    T2: GECTI (10.000 GET ve 20 ASK)
+    T3: GECTI (1000 onaylı kayıt yeniden okundu)
+
+Koordinatör SIGKILL ile durdurulup yeniden başlatıldığında
+katalogdaki 21.000 kayıt korunmuştur. İki örnek eski kayıt
+başarıyla okunmuş ve yeni bir kayıt eklenebilmiştir.
