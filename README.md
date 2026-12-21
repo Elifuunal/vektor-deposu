@@ -430,3 +430,192 @@ ext4 (LVM üzerinde), Ubuntu 26.04 LTS (çekirdek 7.0.0-42), Docker'sız Linux, 
 - Hız, doğruluktan ödün vermeden artırılmak istenirse birden çok Kaydet tek `fsync`
   ile onaylanabilir (grup commit, bonus). Bu ödevde her Kaydet ayrı ayrı `fsync`
   edilmektedir.
+
+## 10. Görev B — Kalıcı katalog ve çökme testleri
+
+### 10.1 Katalog tasarımı
+
+Koordinatörün kayıt bilgilerini kalıcı olarak saklamak amacıyla
+`katalog.log` dosyası kullanılmaktadır. Dosya yalnızca sona
+ekleme (append-only) yöntemiyle güncellenmektedir.
+
+Her kayıt JSON biçiminde tek satır olarak saklanmaktadır.
+
+| Alan | Açıklama |
+|---|---|
+| ID | Kaydın benzersiz numarası |
+| Shard | Kaydın ait olduğu shard |
+| Dugumler | Kaydın kopyalarının bulunduğu düğümler |
+
+### 10.2 Yazma sırası ve kalıcılık
+
+1. Aynı ID'nin daha önce kaydedilip kaydedilmediği kontrol edilir.
+2. Eşzamanlı aynı ID istekleri kilit mekanizmasıyla korunur.
+3. Seçilen düğümlere paralel Kaydet istekleri gönderilir.
+4. R farklı düğümden başarılı cevap beklenir.
+5. Kayıt bilgileri katalog.log dosyasına eklenir.
+6. fsync ile katalog kaydının kalıcılığı sağlanır.
+7. Bellekteki katalog güncellenir ve istemciye OK döndürülür.
+
+Bu sıra, başarılı cevap verilen kayıtların koordinatör
+yeniden başlatıldığında bulunabilmesi için uygulanmaktadır.
+
+### 10.3 Koordinatör kurtarma mekanizması
+
+Koordinatör başlatıldığında katalog.log dosyası okunarak
+bellekteki katalog yeniden oluşturulmaktadır.
+
+Dosyanın sonunda yarım kalmış bir kayıt bulunması durumunda
+geçerli kayıtların sonuna kadar korunması ve yarım bölümün
+kesilmesi sağlanmaktadır.
+
+Katalogda bulunmayan kayıtlar GET ve ASK sonuçlarından
+ayıklanmaktadır.
+
+### 10.4 Test ortamı
+
+| Parametre | Değer |
+|---|---|
+| İşletim sistemi | Ubuntu / WSL2 |
+| Çalıştırma ortamı | Docker Compose |
+| Düğüm sayısı | 5 |
+| Kopya sayısı | 2 |
+| Depolama | disk |
+| Yerleşim | shard |
+| Embedder | sahte-embedder |
+
+### 10.5 T1 — Yük dağılımı testi
+
+10.000 ADD isteği 8 eşzamanlı bağlantıyla gönderilmiştir.
+
+| Ölçüt | Sonuç |
+|---|---:|
+| Toplam istek | 10.000 |
+| Başarılı istek | 10.000 |
+| Başarı oranı | %100 |
+| Toplam süre | 22,91 sn |
+| Yazma hızı | 436,6 ADD/sn |
+| Ortalama gecikme | 18,32 ms |
+| P50 | 17,85 ms |
+| P95 | 25,32 ms |
+| P99 | 30,00 ms |
+
+| Düğüm | Kayıt sayısı | Ortalamadan sapma |
+|---|---:|---:|
+| 1 | 4023 | +%0,575 |
+| 2 | 4023 | +%0,575 |
+| 3 | 3985 | -%0,375 |
+| 4 | 3985 | -%0,375 |
+| 5 | 3984 | -%0,400 |
+
+R=2 olduğundan toplam 20.000 fiziksel kayıt oluşmuştur.
+Düğüm başına ortalama 4.000 kayıttır.
+
+Sapma yüzdesi = (Düğüm kayıt sayısı - Ortalama) / Ortalama × 100
+
+Maksimum mutlak sapma %0,575 olarak hesaplanmıştır.
+İstenen ±%20 sınırı sağlanmıştır.
+
+Sonuç: GECTI
+
+### 10.6 T2 — Düğüm çökmesi
+
+Test betiği 10.000 ek kayıt yüklemiş ve 20 sabit ASK
+sorgusunun sonuçlarını kaydetmiştir.
+
+Bir depolama düğümü SIGKILL ile durdurulmuştur.
+
+- 10.000 GET isteğinin tamamı doğru metni döndürmüştür.
+- 20 sabit ASK 10 sorgusunun sonuçları değişmemiştir.
+
+Test çıktısı:
+
+    T2 yükleme: 10000/10000 ADD onaylandı.
+    T2: GECTI (10.000 GET ve 20 ASK)
+
+### 10.7 T3 — Yazma sırasında düğüm çökmesi
+
+ADD işlemleri devam ederken rastgele bir depolama düğümü
+SIGKILL ile durdurulmuş ve yeniden başlatılmıştır.
+
+OK cevabı alınan 1.000 kaydın tamamı GET ile doğrulanmıştır.
+
+Test çıktısı:
+
+    T3: GECTI (1000 onaylı kayıt yeniden okundu)
+
+### 10.8 T4 — Koordinatör çökmesi ve kurtarma
+
+Mevcut 21.000 kayda ek olarak 5.000 yeni kayıt yüklenmiştir.
+Koordinatör SIGKILL ile durdurulmuş ve yeniden başlatılmıştır.
+
+| Kontrol | Sonuç |
+|---|---:|
+| Çökme öncesi katalog | 26.000 |
+| Çökme sonrası katalog | 26.000 |
+| Doğru okunan test kayıtları | 5.000/5.000 |
+| Yeni ADD işlemi | Başarılı |
+| Yeni kaydın GET işlemi | Başarılı |
+
+Test çıktısı:
+
+    T4 GET: GECTI (5000/5000 dogru kayit)
+    OK
+    TEXT Kurtarma sonrasi yeni kayit
+
+### 10.9 M3 — Sistem çağrıları ölçümü
+
+Ölçüm tek düğüm, R=1 ve disk depolama kullanılarak
+gerçekleştirilmiştir. Böylece bütün yazma istekleri
+ölçülen düğüme yönlendirilmiştir.
+
+Kullanılan komut:
+
+    bash scripts/strace-dugum.sh 1 sh -c \
+    'yuk ekle -n 1000 -es 1 -ilk 6000000 -tohum 1 &&
+    yuk sor -n 100 -k 10 -es 1'
+
+1.000 ADD ve 100 ASK isteği hedeflenmiştir.
+STATS çıktısında 1.000 kayıt doğrulanmıştır.
+
+| Sistem çağrısı | Çağrı sayısı | Süre oranı |
+|---|---:|---:|
+| futex | 13630 | %69,35 |
+| nanosleep | 22266 | %10,39 |
+| epoll_pwait | 7841 | %9,90 |
+| fsync | 2000 | %5,03 |
+| write | 5256 | %3,34 |
+| read | 6551 | %1,41 |
+| pread64 | 2008 | %0,20 |
+| mmap | 20 | %0,02 |
+| munmap | 2 | %0,00 |
+
+- Toplam sistem çağrısı: 60.029
+- Hata dönüşü: 3.655
+- strace tarafından raporlanan toplam süre: 22,862072 sn
+
+#### Ölçümün yorumlanması
+
+- fsync: Her kayıt için metin.dat ve vektor.dat dosyalarının
+  ayrı ayrı kalıcı hâle getirilmesi nedeniyle 1.000 kayıt
+  için 2.000 fsync çağrısı gözlenmiştir.
+- futex: İş parçacıkları arasındaki senkronizasyon ve
+  bekleme mekanizmalarında kullanılmaktadır.
+- nanosleep: Çalışma zamanındaki kısa beklemelerle ilişkilidir.
+- epoll_pwait: Ağ ve giriş/çıkış olaylarının beklenmesinde
+  kullanılmaktadır.
+- write: Dosya ve ağ üzerinden veri yazma işlemlerini içerir.
+- read: Dosya ve ağ üzerinden veri okuma işlemlerini içerir.
+- pread64: Dosya konumunu değiştirmeden belirli ofsetlerden
+  veri okunmasını sağlamaktadır.
+- mmap: Dosya eşleme ve çalışma zamanının bellek yönetimi
+  işlemlerinde kullanılabilmektedir.
+
+Hata dönüşlerinin 3.230 tanesi read, 421 tanesi futex
+çağrılarından kaynaklanmaktadır. Engellemesiz giriş/çıkış
+ve senkronizasyon işlemlerinde hata dönüşleri oluşabilir.
+Kesin hata nedenleri için ayrıntılı strace kaydı gereklidir.
+
+Süre yüzdeleri strace tarafından izlenen sistem çağrılarına
+aittir ve uygulamanın toplam çalışma süresiyle aynı anlamı
+taşımamaktadır.
