@@ -48,8 +48,8 @@ git tag v1.0 && git push origin v1.0      # teslim
 | Tek komutla çalıştırma | `docker-compose.yml`, `Dockerfile`, `.env` | hazır |
 | Ölçüm ve test araçları (`yuk`, `onbellek`, `strace-dugum.sh`) | `cmd/yuk`, `cmd/onbellek`, `scripts/strace-dugum.sh` | hazır |
 | **Görev A:** sistem çağrılarıyla diske yazma | `dugum/disk.go` (yazma, kurtarma), `dugum/disk_ara.go` (arama) | **yapıldı** ([9. bölüm](#9-görev-a-diskdepo)) |
-| **Görev B:** shard koordinasyonu, katalog | `koordinator/yerlesim.go` | **★ sizin** |
-| Çökme testi scripti | `scripts/cokme-testi.sh` | **★ sizin** |
+| **Görev B:** shard koordinasyonu, katalog | `koordinator/yerlesim.go` | **yapıldı** (10. ve 11. bölüm) |
+| Çökme testi scripti | `scripts/cokme-testi.sh` | **yapıldı** (10. bölüm) |
 | Geçici yerine-koyucular | `dugum/bellek.go`, `koordinator/basit_yerlesim.go` | hazır, sonra kullanılmayacak |
 
 ## 1. Gereksinimler
@@ -862,3 +862,12 @@ Soğuk deneme neden sıcak olandan yalnızca ~0,36 sn yavaş kaldı? İki neden 
 - **Dosya sonunun ötesini okursak?** SIGBUS. `adet` sayacı bunu engeller.
 - **`Ara` sürerken eşleme büyütülürse?** Büyütme `eslemeMu.Lock` ister; süren bütün `Ara`'ların bitmesini bekler. Hiçbir `Ara` kaldırılmış bölgeyi okumaz.
 - **Aynı id iki kez gelirse?** `Kaydet` idempotenttir: diske yazmaz, `nil` döner.
+
+## İş bölümü
+
+| Üye | Görev | Yazdığı kısım | Test ve ölçüm |
+|---|---|---|---|
+| Elif | Görev A: yazma ve kurtarma | `dugum/disk.go`: dosya biçimleri, yazma sırası, `fsync`, idempotent kayıt, çökme sonrası kurtarma | `disk_yazma_test.go`, T3'ün düğüm tarafı, M2 |
+| Hilal | Görev A: arama | `dugum/disk_ara.go`: `mmap` ile arama, eşlemenin büyütülmesi, eşzamanlılık; `cmd/milyon` | `disk_test.go`, T5, M1 |
+| Mustafa Salih | Görev B: shard yerleşimi | `koordinator/yerlesim.go`, `shard_haritasi.go`, `shard_kopya.go`: shard haritası, `R` kopya, GET, ASK; eşzamanlı ADD kontrolü (Tarık ile) | `shard_haritasi_test.go`, T1 |
+| Tarık | Görev B: katalog ve çökme testleri | `koordinator/katalog.go`: kalıcı katalog, koordinatör kurtarma; eşzamanlı ADD kontrolü (Mustafa Salih ile); `scripts/cokme-testi.sh`; çok makineli kurulum | `katalog_test.go`, T2, T3, T4, M3 |
