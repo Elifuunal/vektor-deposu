@@ -825,41 +825,54 @@ Kurtarmadan sonra `ilkEsleme()` dosyayı eşler ve her kaydın ilk 8 baytını (
 
 ## T5 sonucu
 
-Ölçüm bilgisayarı: Intel Xeon 2,30 GHz, 4 çekirdek, 15 GB RAM, Linux 6.18 (bulut sanal makinesi; grup üyelerinin kişisel makinesi değil). 1.000.000 kayıt: `vektor.dat` 1.544.000.000 bayt (1544 × 1.000.000).
+Ölçüm bilgisayarı: Intel Core Ultra 7 155H, 30 GB bellek, NVMe SSD (Micron MTFDKBA1T0QFM, 1 TB), Ubuntu 26.04 LTS (çekirdek 7.0.0-48), Docker'sız Linux. 1.000.000 kayıt: `vektor.dat` 1.544.000.000 bayt (1544 × 1.000.000).
 
-- `milyon yukle`: 5,6 sn; ardından `AcDiskDepo` (kurtarma + `mmap`): 1,0 sn.
-- Uçtan uca, tek düğümlü gerçek kümeyle (`yerel-kume.sh 1 disk`, `yuk sor -n 50 -k 10`): `ASK 10` ortalama **541 ms**, p99 **588 ms**. Bu süreye ağ, gRPC ve düğümdeki `Ara` dâhildir; yalnız `Ara` süresi M1'deki 0,43 sn'dir.
-- Yazma sürerken arama: aynı anda 2.000 ADD gönderilirken 30 `ASK` çalıştı. `ASK`'ların hepsi cevap verdi, 2.000 ADD'in hepsi `OK` döndü, kayıt sayısı 1.000.000 → 1.002.000.
+    go run ./cmd/milyon yukle -klasor ~/t5 -n 1000000
+    bash scripts/t5-olcum.sh
 
-T5 geçme koşulu: 1.000.000 kayıtlı tek düğümde `ASK 10` **2 saniyenin altında**. Ölçülen en yüksek değer 588 ms olduğundan **T5 geçti**.
+`milyon yukle` 8,6 sn, ardından `AcDiskDepo` (kurtarma + `mmap`) 1,0 sn sürdü. Kayıtlar düğüme doğrudan yazıldığı için `t5-olcum.sh` koordinatörün `katalog.log` dosyasını da üretir. Küme tek düğümlüdür, `KOPYA=1`.
+
+| `yuk sor -n 50 -k 10` | Ortalama | p50 | p99 | En çok |
+|---|---|---|---|---|
+| 1. tekrar | 242,5 ms | 240,3 ms | 298,3 ms | 298,3 ms |
+| 2. tekrar | 259,9 ms | 249,4 ms | 357,2 ms | 357,2 ms |
+| 3. tekrar | 252,0 ms | 248,9 ms | 344,6 ms | 344,6 ms |
+| **Ortalama** | **251,5 ms** | | | |
+
+Geçme koşulu `ASK 10`'un sıcak önbellekte **2 saniyenin altında** kalmasıdır. 150 sorgunun en yavaşı 357 ms sürdü: **T5 GEÇTİ**. Uçtan uca süre, M1'deki yalnız `Ara` süresine (0,250 sn) çok yakındır; sürenin neredeyse tamamı düğümdeki taramadır, ağ ve gRPC payı küçüktür.
+
+**Yazma sürerken arama:** 2.000 ADD (8 bağlantı) gönderilirken 30 `ASK 10` çalıştırıldı. ADD'lerin hepsi `OK` aldı, `ASK`'ların hepsi cevap verdi (ortalama 236,5 ms, en çok 281,8 ms) ve kayıt sayısı 1.000.000'dan 1.002.000'a çıktı. Arama süresi artmadı, çünkü `Ara` yavaş `fsync`'i bekleyen `yazMu` kilidini almaz.
 
 ## M1 ölçümü
 
-1.000.000 vektörlü tek düğümde `ASK 10` karşılığı (`DiskDepo.Ara`) süresi; `read` bütün dosyayı okuyup aynı taramayı yapar. Fault sayıları `getrusage` ile alınmıştır.
+1.000.000 vektörlü tek düğümde `ASK 10` karşılığı (`DiskDepo.Ara`) süresi. `read` yöntemi her aramada bütün `vektor.dat`'ı belleğe okuyup aynı taramayı yapar. Fault sayıları `getrusage` ile alınmıştır. Ölçüm bilgisayarı ve veriler T5 ile aynıdır.
 
-Ölçüm bilgisayarı: Intel Xeon 2,30 GHz, 4 çekirdek, 15 GB RAM, Linux 6.18 (bulut sanal makinesi).
+    go run ./cmd/milyon ara -klasor ~/t5 -mod mmap -tekrar 5
+    go run ./cmd/milyon ara -klasor ~/t5 -mod read -tekrar 5
+    go run ./cmd/milyon ara -klasor ~/t5 -mod mmap -soguk -tekrar 3
+    go run ./cmd/milyon ara -klasor ~/t5 -mod read -soguk -tekrar 3
 
-| Yöntem | Önbellek | Tekrar | Ortalama | Minor fault | Major fault |
-|---|---|---|---|---|---|
-| `mmap` (`DiskDepo.Ara`) | sıcak | 5 | **0,433 sn** | ~0 | 0 |
-| `read` (dosyanın tamamı + `TaraBayt`) | sıcak | 3 | **1,087 sn** | ~377.600 (ilk tekrarlarda) | 0 |
-| `mmap` (`DiskDepo.Ara`) | soğuk | 3 | 0,793 sn | ~11.800 | 0–1 |
+| Yöntem | Önbellek | Tekrar | Süreler (sn) | Ortalama | Minor fault | Major fault |
+|---|---|---|---|---|---|---|
+| `mmap` | sıcak | 5 | 0,292 · 0,254 · 0,233 · 0,224 · 0,249 | **0,250 sn** | 0–1 | 0 |
+| `read` | sıcak | 5 | 0,661 · 0,940 · 0,505 · 0,519 · 0,574 | **0,640 sn** | ilk iki tekrarda ~377.600, sonra 17–46 | 0 |
+| `mmap` | soğuk | 3 | 1,067 · 1,044 · 1,040 | **1,050 sn** | ~11.785 | 0–1 |
+| `read` | soğuk | 3 | 1,282 · 1,186 · 1,340 | **1,269 sn** | ilk iki tekrarda ~377.600, sonra 34 | 0 |
 
-`read` 1,087 sn ile `mmap`'in 0,433 sn'sinin yaklaşık 2,5 katı; iki yöntem de 2 sn'nin altında kaldı.
+**Yorum:**
 
-**Yorum.** Farkın tamamı kopyadan gelir. `read` her aramada 1,5 GB'ı çekirdekten kendi belleğine kopyalar ve bu kadar yeni bellek ayırır: 377.000 sayfa × 4 KB ≈ 1,5 GB, her yeni sayfa bir minor fault demektir. `mmap`'te bu kopya yoktur; sayfalar doğrudan sayfa önbelleğinden okunur. Açılışta `ilkEsleme` id'leri okurken sayfalar zaten eşlendiği için sıcak aramada fault neredeyse sıfırdır.
-
-Soğuk deneme neden sıcak olandan yalnızca ~0,36 sn yavaş kaldı? İki neden sayılabilir: (1) fault sayısı 377.000 değil ~11.800'e indi, çünkü çekirdek tek fault'ta komşu sayfaları (fault-around) birden eşler; (2) major fault çıkmadı, çünkü bu sanal makinede dosya sayfaları host tarafından önbellekte tutuluyor. Gerçek bir fiziksel diske sahip Linux makinede tekrarlandığında major fault sayısının ve sürenin artması beklenir; bu, ölçümün sınırıdır.
-
-- `read` her aramada 1,5 GB'ı çekirdekten kendi belleğine **kopyalar**; bu kadar yeni bellek ayırır ve her yeni sayfa bir minor fault'tur. Süreyi uzatan şey bu kopyadır.
-- `mmap`'te kopya yoktur; sayfalar doğrudan sayfa önbelleğinden okunur. Açılışta id'ler okunurken sayfalar zaten eşlendiği için aramada fault neredeyse sıfırdır.
-- Soğuk önbellek ölçümünde önce `madvise(MADV_DONTNEED)` ile sayfa tablosu girişleri, sonra `posix_fadvise(DONTNEED)` ile dosya sayfa önbellekten atılır. Eşlenmiş sayfalar yalnızca `posix_fadvise` ile atılamaz; bu yüzden `DiskDepo.OnbellektenAt()` yalnızca ölçüm için vardır.
+- **Sıcak önbellekte `mmap` yaklaşık 2,6 kat hızlıdır.** `read` her aramada 1,5 GB'ı sayfa önbelleğinden sürecin kendi belleğine kopyalar. `mmap`'te bu kopya yoktur, sayfa önbelleğindeki sayfalar doğrudan okunur.
+- **`read`'deki ~377.600 minor fault**, kopyanın yazıldığı yeni bellekten gelir: 1.544.000.000 / 4096 ≈ 377.000 sayfa, her birine ilk dokunuşta bir fault. Sonraki tekrarlarda Go aynı belleği yeniden kullandığı için fault neredeyse kalmaz. Süre yine de `mmap`'ten uzundur, çünkü kopya her seferinde yapılır.
+- **Sıcak `mmap`'te fault neredeyse sıfırdır**, çünkü açılışta `ilkEsleme` id'leri okurken sayfaları zaten eşlemiştir.
+- **Soğuk önbellekte** veri önce SSD'den okunur. `mmap` yaklaşık 0,8 sn yavaşlar (1,5 GB / 0,8 sn ≈ 1,9 GB/sn). İki yöntem de aynı diski beklediği için aradaki fark azalır.
+- **Soğukta major fault'un 0–1 çıkması** verinin diskten gelmediği anlamına gelmez. Tarama sıralı olduğu için çekirdek sonraki sayfaları önceden okur (readahead); süreç sayfaya geldiğinde sayfa çoğunlukla önbelleğe girmiştir ya da girmek üzeredir ve fault minor sayılır. Bir fault'ta komşu sayfalar da eşlendiği için (fault-around) sayı 377.000 değil ~11.785'tir, yani fault başına ortalama 32 sayfa.
+- Soğuk ölçümde önce `madvise(MADV_DONTNEED)` ile sayfa tablosu girişleri, sonra `posix_fadvise(DONTNEED)` ile dosya sayfa önbelleğinden atılır. Eşlenmiş sayfalar yalnızca `posix_fadvise` ile atılamaz; `DiskDepo.OnbellektenAt()` yalnızca bu ölçüm için vardır.
 
 ## İş bölümü
 
 | Üye | Görev | Yazdığı kısım | Test ve ölçüm |
 |---|---|---|---|
-| Elif | Görev A: yazma ve kurtarma | `dugum/disk.go`: dosya biçimleri, yazma sırası, `fsync`, idempotent kayıt, çökme sonrası kurtarma | `disk_yazma_test.go`, T3'ün düğüm tarafı, M2 |
-| Hilal | Görev A: arama | `dugum/disk_ara.go`: `mmap` ile arama, eşlemenin büyütülmesi, eşzamanlılık; `cmd/milyon` | `disk_test.go`, T5, M1 |
+| Elif | Görev A: yazma ve kurtarma | `dugum/disk.go`: dosya biçimleri, yazma sırası, `fsync`, idempotent kayıt, çökme sonrası kurtarma | `disk_yazma_test.go`, T3'ün düğüm tarafı, M2; M1 ve T5 (Hilal ile) |
+| Hilal | Görev A: arama | `dugum/disk_ara.go`: `mmap` ile arama, eşlemenin büyütülmesi, eşzamanlılık; `cmd/milyon` | `disk_test.go`; M1 ve T5 (Elif ile) |
 | Mustafa Salih | Görev B: shard yerleşimi | `koordinator/yerlesim.go`, `shard_haritasi.go`, `shard_kopya.go`: shard haritası, `R` kopya, GET, ASK; eşzamanlı ADD kontrolü (Tarık ile) | `shard_haritasi_test.go`, T1 |
 | Tarık | Görev B: katalog ve çökme testleri | `koordinator/katalog.go`: kalıcı katalog, koordinatör kurtarma; eşzamanlı ADD kontrolü (Mustafa Salih ile); `scripts/cokme-testi.sh`; çok makineli kurulum | `katalog_test.go`, T2, T3, T4, M3 |
