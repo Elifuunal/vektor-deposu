@@ -12,7 +12,7 @@ package dugum
 //     yalnızca ilk d.adet kayda bakar; d.adet ancak kayıt diske yazılıp fsync
 //     yapıldıktan SONRA artırılır. Yani okunan her bayt dosyanın içindedir.
 //  3. Dosya kapasiteyi aşınca eşleme büyütülür: kapasite İKİYE KATLANIR,
-//     eski bölge munmap, yeni bölge mmap edilir. Katlama sayesinde 1.000.000
+//     önce yeni bölge mmap, sonra eski bölge munmap edilir. Katlama sayesinde 1.000.000
 //     kayıtta (1,5 GB) yalnızca ~5 kez yeniden eşleme yapılır (64 MB → 2 GB).
 //
 // KİLİTLER (Ara ile Kaydet aynı anda çalışabilsin diye)
@@ -35,9 +35,10 @@ package dugum
 
 import (
 	"encoding/binary" // LittleEndian
+	"fmt"             // Errorf
 	"math"            // Float32frombits
 	"syscall"         // Mmap, Munmap, Madvise
-	"fmt"
+
 	"vektordeposu/vektor" // Sonuc, Boyut, EnIyiK
 )
 
@@ -85,9 +86,11 @@ func (d *DiskDepo) ilkEsleme() error {
 	n := int(d.vektorSon / vektorKayit)
 	for i := 0; i < n; i++ {
 		id := binary.LittleEndian.Uint64(d.esleme[i*vektorKayit:])
-		d.vektorVar[id] = true
-		// metin.dat'ta karşılığı olmayan (yetim) vektör Ara'da atlanır;
-		// bkz. Ara içindeki 'ofset' kontrolü.
+		// metin.dat'ta karşılığı olmayan (yetim) vektör "var" sayılmaz: aynı id
+		// yeniden gelirse Kaydet onu baştan yazar. Ara da yetimleri atlar.
+		if _, ok := d.ofset[id]; ok {
+			d.vektorVar[id] = true
+		}
 	}
 	d.adet.Store(int64(n))
 	return nil
@@ -113,7 +116,8 @@ func (d *DiskDepo) vektorEklendi(id uint64, metinOfset int64) error {
 	return nil
 }
 
-// buyut: eşlemeyi kaldırıp daha büyük pencereyle yeniden kurar. Lock, sürmekte
+// buyut: önce daha büyük pencereyi mmap eder, sonra eskisini munmap eder; mmap
+// başarısız olursa eski eşleme kullanılmaya devam eder. Lock, sürmekte
 // olan bütün Ara'ların bitmesini bekler; böylece kimse eski bölgeyi okurken
 // munmap yapılmaz. (Linux'a özgü mremap ile tek çağrıda da yapılabilirdi.)
 func (d *DiskDepo) buyut(yeniKapasite int) error {
@@ -149,7 +153,7 @@ func (d *DiskDepo) buyut(yeniKapasite int) error {
 // Ara: mmap edilmiş vektor.dat üzerinde brute-force iç çarpım.
 func (d *DiskDepo) Ara(sorgu []float32, k int) ([]vektor.Sonuc, error) {
 	if len(sorgu) != vektor.Boyut {
-	return nil, fmt.Errorf("sorgu vektörü %d eleman olmalıdır", vektor.Boyut)
+		return nil, fmt.Errorf("sorgu vektörü %d eleman olmalıdır", vektor.Boyut)
 	}
 	if k <= 0 {
 		return nil, nil
@@ -208,6 +212,18 @@ func TaraBayt(veri []byte, sorgu []float32, k int, gecerli func(uint64) bool) []
 		}
 		id := binary.LittleEndian.Uint64(r)
 		if gecerli != nil && !gecerli(id) {
+			continue
+		}
+		// Yetim kalıp yeniden kaydedilen id dosyada iki kez bulunabilir;
+		// sonuçlarda bir kez görünsün.
+		tekrar := false
+		for _, e := range eniyi {
+			if e.ID == id {
+				tekrar = true
+				break
+			}
+		}
+		if tekrar {
 			continue
 		}
 		// Sıralı yere yerleştir (insertion sort; k ≤ 100).

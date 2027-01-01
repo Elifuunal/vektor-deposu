@@ -49,7 +49,7 @@ type DiskDepo struct {
 	// Görev 2'nin kilitleri ve paylaşılan durum (ayrıntı: disk_ara.go):
 	//
 	//	eslemeMu: yalnızca 'esleme'yi korur. Ara tarama boyunca RLock tutar;
-	//	          eşleme büyütülürken (munmap+mmap) Lock alınır. Nadirdir.
+	//	          eşleme büyütülürken (mmap+munmap) Lock alınır. Nadirdir.
 	//	haritaMu: ofset ve vektorVar haritalarını korur; hep çok kısa tutulur.
 	//	adet:     atomik sayaç; Ara'nın okuyacağı TAM kayıt sayısı.
 	eslemeMu  sync.RWMutex
