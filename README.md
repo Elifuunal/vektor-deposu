@@ -287,3 +287,105 @@ protoc --go_out=. --go_opt=module=vektordeposu --go-grpc_out=. --go-grpc_opt=mod
 ```
 
 Değişikliğin gerekçesi README'nize yazılmalıdır.
+## Görev 2: `mmap` ile arama (Üye 2)
+
+### Dosyalar
+
+| Dosya | Ne yapar |
+|---|---|
+| `dugum/disk_ara.go` | Görev 2'nin kodu: `mmap` ile eşleme, eşlemenin büyütülmesi, `Ara`, kilitler |
+| `dugum/disk.go` | Görev 1'in kodu (`Kaydet`, kurtarma, `Getir`, `DiskDepo` alanları); `Kaydet` sonunda `vektorEklendi`'yi çağırır |
+| `dugum/disk_test.go` | 5 test: BellekDepo ile aynı sonuç, idempotent `Kaydet`, eşlemenin büyümesi ve eşzamanlılık, yetim vektör, yarım vektör kaydı |
+| `cmd/milyon/main.go` | T5 için 1.000.000 kayıt yükleme ve M1 ölçümü |
+
+Çalıştırma:
+
+```bash
+go test -race ./dugum
+go run ./cmd/milyon yukle -klasor /tmp/t5 -n 1000000
+go run ./cmd/milyon ara -klasor /tmp/t5 -mod mmap -tekrar 5
+go run ./cmd/milyon ara -klasor /tmp/t5 -mod read -tekrar 5
+go run ./cmd/milyon ara -klasor /tmp/t5 -mod mmap -soguk -tekrar 5
+```
+
+### 1. Dosyayı belleğe eşlemek (`mmap`)
+
+`vektor.dat`, `syscall.Mmap(fd, 0, kapasite, PROT_READ, MAP_SHARED)` ile eşlenir. Dosya Go'da sıradan bir `[]byte` gibi görünür: `esleme[i*1544 : (i+1)*1544]` i'nci kayıttır. `read` çağrısı ve kopya yoktur; sayfalar ilk dokunulduğunda **page fault** ile çekirdek tarafından getirilir.
+
+### 2. Eşlemenin büyütülmesi
+
+- Eşleme dosyadan **büyük** bir pencereyle açılır: önce 64 MB, dosya bunu aşınca **ikiye katlanır** (64 → 128 → … → 2 GB).
+- Linux'ta `MAP_SHARED` eşleme sayfa önbelleğinin kendisidir. Dosya sonuna `write` ile eklenen kayıt, eşleme yeniden kurulmadan **aynı pencerede hemen görünür**.
+- Dosya pencereyi aşınca (`vektorSon > len(esleme)`) `buyut()` çalışır: **önce yeni ve daha büyük `mmap`, başarılıysa eski eşlemenin `munmap`'i**. `mmap` başarısız olursa eski eşleme kullanımda kalır.
+- Katlama sayesinde 1.000.000 kayıtta (yaklaşık 1,5 GB) yalnızca ~5 yeniden eşleme yapılır. Her kayıtta eşleseydik 1.000.000 kez `mmap`/`munmap` olurdu.
+
+**Tuzak:** Dosya sonunun ötesindeki bir sayfaya dokunmak **SIGBUS** üretir ve süreci çökertir. Bu yüzden `Ara` yalnızca ilk `adet` kayda bakar; `adet` ancak kayıt diske yazılıp `fsync` yapıldıktan **sonra** artırılır. Okunan her bayt dosyanın içindedir.
+
+Alternatif olarak Linux'a özgü `mremap` tek çağrıda büyütebilirdi; taşınabilir olduğu için önce `mmap` sonra `munmap` seçildi.
+
+### 3. Arama (brute-force iç çarpım)
+
+`TaraBayt`, her kaydın 384 sayısını sorguyla çarpıp toplar (`vektor.IcCarpim` ile aynı hesap). Vektörler birim uzunlukta olduğu için bu kosinüs benzerliğidir.
+
+1.000.000 sonucu dizip sıralamak (`EnIyiK`) yerine **en iyi k tanesi küçük, sıralı bir dizide** tutulur. Her kayıt önce en kötü sonuçla karşılaştırılır; neredeyse hepsi burada elenir. Sıralama kuralı `EnIyiK` ile aynıdır (büyük skor önce, eşitse küçük id önce); bu yüzden `TestAraBellekDepoIleAyni` sonuçların BellekDepo ile birebir aynı olduğunu doğrular.
+
+Sonuçlarda yalnızca k kaydın metni `metin.dat`'tan `pread` ile okunur.
+
+### 4. Yazma sürerken arama (kilitler)
+
+Üç kilit ve bir atomik sayaç vardır:
+
+| Ne | Kim alır | Neden |
+|---|---|---|
+| `yazMu` (Mutex) | Yalnızca `Kaydet` | Kaydet'ler dosya sonuna sırayla yazsın. **`Ara` bu kilide hiç dokunmaz**; yavaş `fsync` aramayı bekletmez. |
+| `eslemeMu` (RWMutex) | `Ara`: tarama boyunca `RLock`. Büyütme: `Lock` | `Ara` okurken bölge altından `munmap` edilemesin. Birden çok `Ara` aynı anda çalışabilir. |
+| `haritaMu` (RWMutex) | Çok kısa süreli | `id → ofset` haritası ve `vektorVar` |
+| `adet` (atomik) | `Kaydet` yazar, `Ara` okur | `Ara` başta bir kez okur: o anda **bitmiş** kayıtları görür, yarım kaydı asla görmez. |
+
+`Kaydet`'in sırası: `metin.dat` + `fsync` → `vektor.dat` + `fsync` → (gerekirse büyüt) → haritayı güncelle → `adet`'i artır. "Önce harita, sonra adet" sayesinde `Ara` yeni kaydı gördüğü anda metnini de bulur.
+
+İlk sürümde tek bir `RWMutex` kullanılmıştı; 0,5 sn süren bir `Ara` sırasında `Kaydet` bekliyordu. Kilitler ayrıldıktan sonra `Kaydet`, sürmekte olan bir `Ara`yı beklemez. Bu, tasarımın gerekçesidir: normal bir `Kaydet` yalnızca `yazMu` alır, `eslemeMu` yalnızca eşleme büyütülürken (1.000.000 kayıtta toplam ~5 kez) kısa süreli alınır.
+
+### 5. Açılış ve yetim vektörler
+
+Kurtarmadan sonra `ilkEsleme()` dosyayı eşler ve her kaydın ilk 8 baytını (id) okuyarak "vektörü olan id'ler" kümesini kurar. `metin.dat`'ta karşılığı olmayan (yetim) vektör `vektorVar`'a **eklenmez**: aramada atlanır ve aynı id yeniden `Kaydet` ile gelirse kayıt baştan yazılabilir. Dosyada aynı id'nin iki vektörü olursa `TaraBayt` id'yi sonuçlarda bir kez gösterir.
+
+## T5 sonucu
+
+Ölçüm bilgisayarı: Intel Xeon 2,30 GHz, 4 çekirdek, 15 GB RAM, Linux 6.18 (bulut sanal makinesi; grup üyelerinin kişisel makinesi değil). 1.000.000 kayıt: `vektor.dat` 1.544.000.000 bayt (1544 × 1.000.000).
+
+- `milyon yukle`: 5,6 sn; ardından `AcDiskDepo` (kurtarma + `mmap`): 1,0 sn.
+- Uçtan uca, tek düğümlü gerçek kümeyle (`yerel-kume.sh 1 disk`, `yuk sor -n 50 -k 10`): `ASK 10` ortalama **541 ms**, p99 **588 ms**. Bu süreye ağ, gRPC ve düğümdeki `Ara` dâhildir; yalnız `Ara` süresi M1'deki 0,43 sn'dir.
+- Yazma sürerken arama: aynı anda 2.000 ADD gönderilirken 30 `ASK` çalıştı. `ASK`'ların hepsi cevap verdi, 2.000 ADD'in hepsi `OK` döndü, kayıt sayısı 1.000.000 → 1.002.000.
+
+T5 geçme koşulu: 1.000.000 kayıtlı tek düğümde `ASK 10` **2 saniyenin altında**. Ölçülen en yüksek değer 588 ms olduğundan **T5 geçti**.
+
+## M1 ölçümü
+
+1.000.000 vektörlü tek düğümde `ASK 10` karşılığı (`DiskDepo.Ara`) süresi; `read` bütün dosyayı okuyup aynı taramayı yapar. Fault sayıları `getrusage` ile alınmıştır.
+
+Ölçüm bilgisayarı: Intel Xeon 2,30 GHz, 4 çekirdek, 15 GB RAM, Linux 6.18 (bulut sanal makinesi).
+
+| Yöntem | Önbellek | Tekrar | Ortalama | Minor fault | Major fault |
+|---|---|---|---|---|---|
+| `mmap` (`DiskDepo.Ara`) | sıcak | 5 | **0,433 sn** | ~0 | 0 |
+| `read` (dosyanın tamamı + `TaraBayt`) | sıcak | 3 | **1,087 sn** | ~377.600 (ilk tekrarlarda) | 0 |
+| `mmap` (`DiskDepo.Ara`) | soğuk | 3 | 0,793 sn | ~11.800 | 0–1 |
+
+`read` 1,087 sn ile `mmap`'in 0,433 sn'sinin yaklaşık 2,5 katı; iki yöntem de 2 sn'nin altında kaldı.
+
+**Yorum.** Farkın tamamı kopyadan gelir. `read` her aramada 1,5 GB'ı çekirdekten kendi belleğine kopyalar ve bu kadar yeni bellek ayırır: 377.000 sayfa × 4 KB ≈ 1,5 GB, her yeni sayfa bir minor fault demektir. `mmap`'te bu kopya yoktur; sayfalar doğrudan sayfa önbelleğinden okunur. Açılışta `ilkEsleme` id'leri okurken sayfalar zaten eşlendiği için sıcak aramada fault neredeyse sıfırdır.
+
+Soğuk deneme neden sıcak olandan yalnızca ~0,36 sn yavaş kaldı? İki neden sayılabilir: (1) fault sayısı 377.000 değil ~11.800'e indi, çünkü çekirdek tek fault'ta komşu sayfaları (fault-around) birden eşler; (2) major fault çıkmadı, çünkü bu sanal makinede dosya sayfaları host tarafından önbellekte tutuluyor. Gerçek bir fiziksel diske sahip Linux makinede tekrarlandığında major fault sayısının ve sürenin artması beklenir; bu, ölçümün sınırıdır.
+
+- `read` her aramada 1,5 GB'ı çekirdekten kendi belleğine **kopyalar**; bu kadar yeni bellek ayırır ve her yeni sayfa bir minor fault'tur. Süreyi uzatan şey bu kopyadır.
+- `mmap`'te kopya yoktur; sayfalar doğrudan sayfa önbelleğinden okunur. Açılışta id'ler okunurken sayfalar zaten eşlendiği için aramada fault neredeyse sıfırdır.
+- Soğuk önbellek ölçümünde önce `madvise(MADV_DONTNEED)` ile sayfa tablosu girişleri, sonra `posix_fadvise(DONTNEED)` ile dosya sayfa önbellekten atılır. Eşlenmiş sayfalar yalnızca `posix_fadvise` ile atılamaz; bu yüzden `DiskDepo.OnbellektenAt()` yalnızca ölçüm için vardır.
+
+## Savunmada sorulabilecekler
+
+- **Major page fault'ta çekirdek ne yapar?** Sayfa bellekte yoktur: çekirdek diskten okuma (I/O) başlatır, sayfa gelince sayfa tablosunu günceller ve süreci kaldığı yerden devam ettirir. Minor fault'ta sayfa sayfa önbelleğindedir; yalnızca sayfa tablosu güncellenir.
+- **Neden dosyadan büyük eşliyoruz?** Her kayıtta yeniden eşlememek için. Fazla kısım yalnızca sanal adres alanıdır, gerçek bellek harcamaz.
+- **Dosya sonunun ötesini okursak?** SIGBUS. `adet` sayacı bunu engeller.
+- **`Ara` sürerken eşleme büyütülürse?** Büyütme `eslemeMu.Lock` ister; süren bütün `Ara`'ların bitmesini bekler. Hiçbir `Ara` kaldırılmış bölgeyi okumaz.
+- **Aynı id iki kez gelirse?** `Kaydet` idempotenttir: diske yazmaz, `nil` döner.
