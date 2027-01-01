@@ -855,14 +855,6 @@ Soğuk deneme neden sıcak olandan yalnızca ~0,36 sn yavaş kaldı? İki neden 
 - `mmap`'te kopya yoktur; sayfalar doğrudan sayfa önbelleğinden okunur. Açılışta id'ler okunurken sayfalar zaten eşlendiği için aramada fault neredeyse sıfırdır.
 - Soğuk önbellek ölçümünde önce `madvise(MADV_DONTNEED)` ile sayfa tablosu girişleri, sonra `posix_fadvise(DONTNEED)` ile dosya sayfa önbellekten atılır. Eşlenmiş sayfalar yalnızca `posix_fadvise` ile atılamaz; bu yüzden `DiskDepo.OnbellektenAt()` yalnızca ölçüm için vardır.
 
-## Savunmada sorulabilecekler
-
-- **Major page fault'ta çekirdek ne yapar?** Sayfa bellekte yoktur: çekirdek diskten okuma (I/O) başlatır, sayfa gelince sayfa tablosunu günceller ve süreci kaldığı yerden devam ettirir. Minor fault'ta sayfa sayfa önbelleğindedir; yalnızca sayfa tablosu güncellenir.
-- **Neden dosyadan büyük eşliyoruz?** Her kayıtta yeniden eşlememek için. Fazla kısım yalnızca sanal adres alanıdır, gerçek bellek harcamaz.
-- **Dosya sonunun ötesini okursak?** SIGBUS. `adet` sayacı bunu engeller.
-- **`Ara` sürerken eşleme büyütülürse?** Büyütme `eslemeMu.Lock` ister; süren bütün `Ara`'ların bitmesini bekler. Hiçbir `Ara` kaldırılmış bölgeyi okumaz.
-- **Aynı id iki kez gelirse?** `Kaydet` idempotenttir: diske yazmaz, `nil` döner.
-
 ## İş bölümü
 
 | Üye | Görev | Yazdığı kısım | Test ve ölçüm |
