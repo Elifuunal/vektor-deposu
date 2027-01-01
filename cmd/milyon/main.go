@@ -84,7 +84,7 @@ func cumle(id uint64) string {
 
 func yukle(klasor string, n int) {
 	if n <= 0 {
-    log.Fatal("n en az 1 olmalıdır")
+		log.Fatal("n en az 1 olmalıdır")
 	}
 	os.MkdirAll(klasor, 0o755)
 	mf, err := os.Create(filepath.Join(klasor, "metin.dat"))
@@ -150,7 +150,7 @@ func onbellektenAt(yol string) {
 
 func ara(klasor, mod string, soguk bool, tekrar, k int, soru string) {
 	if tekrar <= 0 {
-    	log.Fatal("tekrar en az 1 olmalıdır")
+		log.Fatal("tekrar en az 1 olmalıdır")
 	}
 
 	if k <= 0 {
